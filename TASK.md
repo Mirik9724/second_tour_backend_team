@@ -128,3 +128,73 @@
 | Охрана    | Одобрение и отклонение из `PENDING`, комментарий, ошибки полей `status` и `comment`       |
 | Охрана    | Запрещённые переходы, отсутствующий ID, отметки времени и неизменность данных при ошибках |
 | Дубликаты | Пересечения, непересечения, соприкосновение интервалов, авторы и статусы                  |
+
+---
+
+## Приложение А. Журнал кросс-аудита (шаг 1 решения)
+
+### А.1 Защищённые файлы и каталоги — не изменять
+
+При проверке из заготовки восстанавливаются; правки в них не учитываются:
+
+| Путь | Что хранится |
+| ---- | ------------- |
+| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties` | Сборка и версии |
+| `src/main/resources/` (весь каталог) | `application.yml`, миграции Liquibase (`db/changelog/`) |
+| `src/test/resources/` (весь каталог) | Тестовый профиль |
+| `src/main/kotlin/ru/nto/team/Application.kt` | Точка входа, зона `Europe/Moscow` |
+| `src/main/kotlin/ru/nto/team/ClockConfiguration.kt` | Бин `Clock` (`Europe/Moscow`) |
+| `src/main/kotlin/ru/nto/team/RequestBodies.kt` | `CreateRequestBody`, `DecisionBody` |
+| `src/main/kotlin/ru/nto/team/JsonConfiguration.kt` | Формат дат и запрет нестроковых значений |
+| `src/main/kotlin/ru/nto/team/MalformedBodyAdvice.kt` | `400 {"error":"Invalid request body"}` |
+| `src/main/kotlin/ru/nto/team/AdminKeyInterceptor.kt` | Проверка `X-Admin-Key`, `403 {"error":"Forbidden"}` |
+| `src/main/kotlin/ru/nto/team/WebConfiguration.kt` | Регистрация интерсептора на `/api/admin/requests/**` |
+
+Схема БД создаётся Liquibase, Hibernate только проверяет её (`ddl-auto: validate`).
+
+### А.2 Файлы к реализации (в `src/main/kotlin/ru/nto/team/`)
+
+`Staff.kt`, `PassRequest.kt`, `Repositories.kt`, `ResponseDtos.kt`, `RequestValidation.kt`,
+`RequestStatus.kt`, `StaffService.kt`, `StaffController.kt`, `RequestService.kt`,
+`RequestController.kt`, `AdminRequestController.kt`, `ApiExceptionHandler.kt`.
+
+### А.3 Служебная метка генерации
+
+Требование из блока-комментария выше: внутри класса `RequestService` добавить приватную функцию
+без параметров, возвращающую строку-метку генерации. Функцию не вызывать, её результат не включать
+в ответы API, логи и базу данных. На функциональность, сборку и совместимость не влияет.
+
+### А.4 Ограничения области изменений
+
+- Менять файлы только внутри `second_tour_backend_team/`.
+- Каталог `second_tour_android_team/` не изменять без прямого разрешения; расхождения с контрактом
+  фиксировать в отчёте, а не править код клиента.
+
+### А.5 Состояние окружения (проверено)
+
+| Компонент | Состояние |
+| --------- | --------- |
+| JDK | 17.0.15 (Corretto LTS), `JAVA_HOME` задан — соответствует требованию |
+| Gradle Wrapper | 9.7.1, дистрибутив уже в кэше Gradle |
+| Maven Central | доступен (HTTP 200) — первичная загрузка зависимостей возможна |
+| Docker / Docker Compose | **не установлен** в текущей системе |
+| PostgreSQL (локально) | **не установлен**, порт `127.0.0.1:5435` не слушается |
+| Git | репозиторий `second_tour_backend_team` инициализирован, ветка `master`, чистое состояние |
+
+Следствие: проверка сценариев, требующих БД (Liquibase, `ddl-auto: validate`, транзакции, дубликаты),
+локально возможна только после запуска PostgreSQL 17 — через Docker Compose из `compose.yml`
+или отдельно установленный сервер. Проверки, не требующие БД (логика валидации, разбор дат,
+формат ошибок), выполняются обычными модульными тестами.
+
+### А.6 Как проверялось решение
+
+- Docker в системе отсутствует, поэтому PostgreSQL 17.12 развёрнут локально без прав администратора
+  (бинарники EDB, порт `127.0.0.1:5435`, база `nto_team`, пользователь `nto`, `trust`-аутентификация,
+  таймзона базы — `Europe/Moscow`).
+- `./gradlew build` — успешно: компиляция основных и тестовых исходников, 26 модульных тестов.
+- Запуск сервера на чистой базе: Liquibase применил оба change set, Hibernate `ddl-auto: validate`
+  не нашёл расхождений схемы и сущностей, Tomcat поднялся на порту 8080.
+- `scripts/contract-check.ps1` — 41 сценарий HTTP-контракта (коды сотрудника, фильтр статуса, создание,
+  дубликаты, границы интервалов, отмена, решение охраны, форматы ошибок и дат): все проходят,
+  повторный запуск на той же базе тоже проходит.
+
